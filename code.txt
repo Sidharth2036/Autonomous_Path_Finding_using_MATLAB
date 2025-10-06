@@ -1,0 +1,146 @@
+function quadruped_walk_obstacles_corrected()
+    figure;
+    hold on;
+    grid on;
+    axis equal;
+    view(3);
+    xlabel('X'); ylabel('Y'); zlabel('Z');
+    xlim([-1 20]); ylim([-2 2]); zlim([-0.5 2]);
+
+    %% Body parameters
+    body_length = 1.0;
+    body_width  = 0.6;
+    body_height = 0.3;
+    nominal_body_z = 1.0;  % average height above terrain
+
+    %% Leg lengths
+    L1 = 0.3; % hip to knee
+    L2 = 0.3; % knee to foot
+    step_size = 0.3;
+    step_height = 0.15;
+    n_steps = 40;
+
+    %% Leg attachment points
+    leg_attach = [ body_length/2,  body_width/2, 0;   
+                   body_length/2, -body_width/2, 0;   
+                  -body_length/2, -body_width/2, 0;   
+                  -body_length/2,  body_width/2, 0];  
+
+    %% Generate Base Terrain
+    [Xg,Yg] = meshgrid(-2:0.05:8, -2:0.05:2);
+    Zg = 0.2*sin(0.5*Xg) + 0.1*cos(1.5*Yg) + 0.05*randn(size(Xg));
+
+    %% Add Random Obstacles (bumps)
+    rng(42);
+    num_obstacles = 8;
+    for k = 1:num_obstacles
+        cx = -1 + 7*rand;   
+        cy = -1 + 2*rand;   
+        r  = 0.2 + 0.3*rand; 
+        h  = 0.2 + 0.4*rand; 
+
+        dist = sqrt((Xg-cx).^2 + (Yg-cy).^2);
+        bump = h*exp(-(dist/r).^2);
+        Zg = Zg + bump;
+    end
+
+    %% Add Random Pits
+    for k = 1:3
+        cx = -1 + 7*rand;
+        cy = -1 + 2*rand;
+        r  = 0.2 + 0.4*rand;
+        d  = 0.1 + 0.3*rand; 
+        dist = sqrt((Xg-cx).^2 + (Yg-cy).^2);
+        pit = -d*exp(-(dist/r).^2);
+        Zg = Zg + pit;
+    end
+
+    %% Animation loop
+    for t = 1:600
+        cla;
+        surf(Xg,Yg,Zg,'EdgeColor','none','FaceAlpha',0.7);
+        colormap(parula);
+
+        %% Estimate terrain height under body
+        body_x = 0.02*t;
+        body_y = 0.03*sin(2*pi*t/n_steps);
+        ground_under_body = interp2(Xg, Yg, Zg, body_x, body_y, 'linear', 0);
+
+        %% Keep body above ground/obstacles
+        body_z = max(nominal_body_z, ground_under_body + 0.5);
+
+        %% Body offset
+        body_offset = [body_x, body_y, body_z];
+
+        %% Body vertices
+        [X,Y,Z] = ndgrid([-body_length/2, body_length/2], ...
+                         [-body_width/2,  body_width/2], ...
+                         [0, body_height]);
+        body_vertices = [X(:), Y(:), Z(:)] + body_offset;
+        
+        %% Faces
+        body_faces = [1 3 4 2; 5 7 8 6; 1 2 6 5; 2 4 8 6; 3 4 8 7; 1 3 7 5];
+        
+        %% Draw body
+        for f = 1:size(body_faces,1)
+            face = body_faces(f,:);
+            plot3(body_vertices(face,1), ...
+                  body_vertices(face,2), ...
+                  body_vertices(face,3), 'k-', 'LineWidth', 2);
+        end
+        
+        %% Legs
+        for i = 1:4
+            hip = leg_attach(i,:) + body_offset;
+
+            if i == 1 || i == 3
+                phase = t;
+            else
+                phase = t + n_steps/2;
+            end
+            phase = mod(phase, n_steps);
+            
+            if phase < n_steps/2
+                theta = phase/(n_steps/2)*pi;
+                dx = step_size*(phase/(n_steps/2) - 0.5);
+                dz = step_height*sin(theta);
+            else
+                dx = step_size*((n_steps-phase)/(n_steps/2) - 0.5);
+                dz = 0;
+            end
+            
+            knee = hip - [0 0 L1];
+            foot = knee - [dx 0 L2 + dz];
+
+            %% Terrain Adaptation
+            ground_z = interp2(Xg, Yg, Zg, foot(1), foot(2), 'linear', 0);
+
+            % If foot is below ground, snap it to terrain
+            if foot(3) < ground_z
+                foot(3) = ground_z; 
+            end
+
+            % === Obstacle Avoidance (basic) ===
+            % If terrain too high ahead, step sideways instead of forward
+            check_x = foot(1) + 0.1;
+            check_y = foot(2);
+            check_z = interp2(Xg, Yg, Zg, check_x, check_y, 'linear', 0);
+            if check_z > ground_z + 0.25
+                foot(2) = foot(2) + 0.3*sign(rand-0.5); % sidestep
+            end
+            
+            %% Draw leg
+            plot3([hip(1) knee(1)], [hip(2) knee(2)], [hip(3) knee(3)], 'k-', 'LineWidth', 2);
+            plot3([knee(1) foot(1)], [knee(2) foot(2)], [knee(3) foot(3)], 'k-', 'LineWidth', 2);
+            
+            %% Joints
+            plot3(hip(1), hip(2), hip(3), 'bo', 'MarkerSize', 8, 'MarkerFaceColor', 'b');
+            plot3(knee(1), knee(2), knee(3), 'bo', 'MarkerSize', 8, 'MarkerFaceColor', 'b');
+            plot3(foot(1), foot(2), foot(3), 'bo', 'MarkerSize', 8, 'MarkerFaceColor', 'b');
+            
+            %% Red arrow (force direction)
+            quiver3(foot(1), foot(2), foot(3), 0, 0, -0.1, 'r', 'LineWidth', 2, 'MaxHeadSize', 2);
+        end
+        pause(0.05);
+    end
+end
